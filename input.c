@@ -210,6 +210,9 @@ void run_main(char* filename){
         case(PREPARE_STRING_TOO_LONG):
         printf("String is to Long\n");
         continue;
+        case(PREPARE_SINTAXE_ERROR):
+        printf("Syntax error. Use: insert <id> <username> <email>\n");
+        continue;
         case(PREPARE_UNRECOGNIZED_STATEMENT):
           printf("Unrecognized keyword at start of '%s'.\n",Input_buffer->buffer);
           continue;

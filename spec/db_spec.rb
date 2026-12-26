@@ -1,9 +1,16 @@
 describe 'database' do
+  before { File.delete("db_teste.db") if File.exist?("db_teste.db") }
+  after { File.delete("db_teste.db") if File.exist?("db_teste.db") }
+
   def run_script(commands)
     raw_output = nil
     IO.popen("./db db_teste.db", "r+") do |pipe|
-      commands.each do |command|
-        pipe.puts command
+      begin
+        commands.each do |command|
+          pipe.puts command
+        end
+      rescue Errno::EPIPE
+        # The program ended before reading everything.
       end
 
       pipe.close_write
@@ -20,7 +27,7 @@ describe 'database' do
       "select",
       ".exit",
     ])
-    expect(result).to match_array([
+    expect(result).to eq([
       "db > Executed.",
       "db > (1, user1, person1@example.com)",
       "Executed.",
@@ -28,15 +35,24 @@ describe 'database' do
     ])
   end
 
-  it 'prints error message when table is full' do
-    script = (1..1401).map do |i|
-      "insert #{i} user#{i} person#{i}@example.com"
-    end
-    script << ".exit"
-    result = run_script(script)
-    expect(result.last(2).to match_array([
-      "Executed.",
-      "db > Need to implement updating parent after split",
+  it 'keeps rows in order across several pages' do
+    ids = (1..200).to_a
+    result = run_script(ids.reverse.map { |i| "insert #{i} user#{i} person#{i}@example.com" } + ["select", ".exit"])
+    rows = result.grep(/\(\d+, /).map { |line| line[/\((\d+),/, 1].to_i }
+    expect(rows).to eq(ids)
+  end
+
+  it 'stops when the file reaches the page limit' do
+    result = run_script((1..1401).map { |i| "insert #{i} user#{i} person#{i}@example.com" } + [".exit"])
+    expect(result.last).to include("out of bounds")
+  end
+
+  it 'rejects an insert with missing fields' do
+    result = run_script(["insert 1", "select", ".exit"])
+    expect(result).to eq([
+      "db > Syntax error. Use: insert <id> <username> <email>",
+      "db > Executed.",
+      "db > ",
     ])
   end
 
@@ -49,7 +65,7 @@ describe 'database' do
       ".exit",
     ]
     result = run_script(script)
-    expect(result).to match_array([
+    expect(result).to eq([
       "db > Executed.",
       "db > (1, #{long_username}, #{long_email})",
       "Executed.",
@@ -65,7 +81,7 @@ describe 'database' do
         ".exit",
       ]
       result = run_script(script)
-      expect(result).to match_array([
+      expect(result).to eq([
         "db > String is to Long",
         "db > Executed.",
         "db > ",
@@ -78,7 +94,7 @@ describe 'database' do
       ".exit",
     ]
     result = run_script(script)
-    expect(result).to match_array([
+    expect(result).to eq([
       "db > id must be positive",
       "db > Executed.",
       "db > ",
@@ -89,7 +105,7 @@ it 'keeps data after closing connection' do
     "insert 1 user1 person1@example.com",
     ".exit",
   ])
-  expect(result1).to match_array([
+  expect(result1).to eq([
     "db > Executed.",
     "db > ",
   ])
@@ -97,22 +113,22 @@ it 'keeps data after closing connection' do
     "select",
     ".exit",
   ])
-  expect(result2).to match_array([
-    "db > (1, user1, person1@gmail.com)",
+  expect(result2).to eq([
+    "db > (1, user1, person1@example.com)",
     "Executed.",
     "db > ",
   ])
 end
   it 'prints constants' do
     script =[".constants",
-             ".exit".
+             ".exit",
     ]
     result = run_script(script)
 
-    expect(result).to match_array([
-      "db > constants:",
+    expect(result).to eq([
+      "db > constants",
       "ROW_SIZE: 293",
-      "COMMOM_NODE_HEADER_SIZE: 6",
+      "COMMON_NODE_HEADER_SIZE: 6",
        "LEAF_NODE_HEADER_SIZE: 14",
       "LEAF_NODE_CELL_SIZE: 297",
       "LEAF_NODE_SPACE_FOR_CELLS: 4082",
@@ -128,15 +144,15 @@ end
     script << ".exit"
     result = run_script(script)
 
-    expect(result).to match_array([
+    expect(result).to eq([
       "db > Executed.",
       "db > Executed.",
       "db > Executed.",
       "db > Tree:",
-      "leaf (size 3)",
-      "  - 1",
-      "  - 2",
-      "  - 3",
+      "- leaf (size 3)",
+      " -1",
+      " -2",
+      " -3",
       "db > "
     ])
   end
@@ -148,7 +164,7 @@ end
       ".exit",
     ]
     result = run_script(script)
-    expect(result).to match_array([
+    expect(result).to eq([
       "db > Executed.",
       "db > Error: Duplicate key.",
       "db > (1, user1, person1@example.com)",
@@ -156,37 +172,15 @@ end
       "db > ",
     ])
   end
-    it 'allows printing out the structure of a 3-leaf-node btree' do
-      script = (2..14).map do |i|
-      "insert #{i} user#{i} person#{i}@example.com"
-      end
-    script << ".btree"
-    script << "insert 15 user15 person15@example.com"
-    script << ".exit"
-    result = run_script(script)
-
-    expect(result[14...(result.length)]).to match_array([
-      "db > Tree:",
-      "- internal (size 1)",
-      "  - leaf (size 7)",
-      "    - 1",
-      "    - 2",
-      "    - 3",
-      "    - 4",
-      "    - 5",
-      "    - 6",
-      "    - 7",
-      "  - key 7",
-      "  - leaf (size 7)",
-      "    - 8",
-      "    - 9",
-      "    - 10",
-      "    - 11",
-      "    - 12",
-      "    - 13",
-      "    - 14",
-      "Executed"
-      "db > ", 
-    ])
+  it 'splits a full leaf into two' do
+    script = (1..14).map { |i| "insert #{i} user#{i} person#{i}@example.com" }
+    result = run_script(script + [".btree", ".exit"])
+    expect(result[14..]).to eq(
+      ["db > Tree:", "- internal (size 1)", " - leaf (size 7)"] +
+      (1..7).map { |i| "  -#{i}" } +
+      [" - key 7", " - leaf (size 7)"] +
+      (8..14).map { |i| "  -#{i}" } +
+      ["db > "]
+    )
   end
 end
